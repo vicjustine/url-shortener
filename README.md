@@ -1,103 +1,103 @@
-# 🔗 URL Shortener
-
-A high-performance, production-ready URL shortening service inspired by Bit.ly — built with **Node.js**, **Express**, **Redis**, **MongoDB**, **Docker**, and **NGINX**.
-
-Designed for scalability, fault tolerance, and observability.
+Here it is:
 
 ---
 
-## Architecture
+```markdown
+# url-shortener
+
+URL shortening service built with Node.js, Redis, MongoDB, Docker, and NGINX. Redis sits in front of MongoDB so redirects are served from memory when possible. NGINX load balances across however many app instances you spin up.
+
+Wrote this to explore how a service like Bit.ly handles scale — caching, TTL-based expiry, per-IP rate limiting, and click analytics without blocking the redirect path.
+
+---
+
+## How it works
 
 ```
-Client → NGINX (Load Balancer)
-             ↓
-     ┌───────┴───────┐
-   App:1           App:N        ← Horizontally scaled Node.js instances
-     │               │
-  Redis Cache    Redis Cache    ← Shared Redis for sub-millisecond lookups
-       └───────┬───────┘
-            MongoDB             ← Persistent URL storage + analytics
+Client → NGINX (least_conn load balancer)
+              ↓
+    ┌─────────┴─────────┐
+  app:1    ...    app:N
+    │                   │
+    └────── Redis ───────┘   ← shared cache, ~1ms lookups
+               │
+            MongoDB          ← persistent storage, analytics
 ```
 
-### Request Flow
-
-1. **Redirect request** arrives at NGINX
-2. NGINX routes via `least_conn` to an available app instance
-3. App checks **Redis cache** first (~1ms lookup)
-4. On cache miss, falls back to **MongoDB** and repopulates cache
-5. Click analytics recorded **asynchronously** (non-blocking)
+On every redirect:
+1. Check Redis first. If the key exists → redirect immediately, record click async
+2. On cache miss → query MongoDB, repopulate cache, then redirect
+3. Click analytics are written fire-and-forget so they never block the response
 
 ---
 
-## Features
+## Stack
 
-- ⚡ **Redis caching** — sub-millisecond redirect lookups
-- 🔀 **NGINX load balancing** — horizontal scaling with `least_conn` strategy
-- 🔒 **Rate limiting** — per-IP limits via express-rate-limit + NGINX zones
-- 📊 **Analytics** — click tracking, referer stats, browser breakdown, time-series
-- 🔑 **Custom aliases** — user-defined short codes with collision prevention
-- ⏰ **URL expiry** — TTL-based expiration via MongoDB TTL index + soft delete
-- 📈 **Prometheus metrics** — latency histograms, cache hit/miss rates, redirect counters
-- 🐳 **Docker Compose** — one-command local deployment with all services
-- ✅ **Test suite** — unit + integration tests with mocking
+| | |
+|---|---|
+| Runtime | Node.js 20 |
+| Framework | Express |
+| Cache | Redis 7 (`allkeys-lru`) |
+| Database | MongoDB 7 |
+| Reverse proxy | NGINX |
+| Metrics | prom-client (Prometheus) |
+| Validation | Joi |
+| Logging | Winston |
+| Tests | Jest + Supertest |
 
 ---
 
-## Quick Start
+## Getting started
 
-### Prerequisites
-
-- Docker & Docker Compose
-- Node.js 18+ (for local dev)
-
-### Run with Docker (recommended)
+Requires Docker and Docker Compose.
 
 ```bash
-# Clone the repo
-git clone https://github.com/YOUR_USERNAME/url-shortener.git
+git clone https://github.com/vicjustine/url-shortener.git
 cd url-shortener
-
-# Copy and configure environment
 cp .env.example .env
-
-# Start all services (NGINX + 3 app replicas + MongoDB + Redis)
-docker-compose up --scale app=3 --build
-
-# Service is now running at http://localhost
+docker-compose up --build
 ```
 
-### Run Locally (development)
+Service is available at `http://localhost`.
+
+To run multiple app instances behind NGINX:
+
+```bash
+docker-compose up --scale app=3 --build
+```
+
+**Local dev (no Docker):**
 
 ```bash
 npm install
 cp .env.example .env
-# Edit .env to point MONGO_URI and REDIS_HOST to localhost
+# Update MONGO_URI and REDIS_HOST in .env to point to localhost
 npm run dev
 ```
 
 ---
 
-## API Reference
+## API
 
-### Create Short URL
+### `POST /api/v1/urls` — create a short URL
 
-```http
-POST /api/v1/urls
-Content-Type: application/json
-
+```json
 {
-  "originalUrl": "https://example.com/very/long/path?with=params",
-  "customAlias": "my-link",   // optional
-  "ttlDays": 30               // optional, default 30
+  "originalUrl": "https://example.com/some/long/path",
+  "customAlias": "my-link",
+  "ttlDays": 30
 }
 ```
 
-**Response `201`:**
+`customAlias` and `ttlDays` are optional. Default TTL is 30 days.
+
+Response `201`:
+
 ```json
 {
   "shortCode": "my-link",
   "shortUrl": "http://localhost/my-link",
-  "originalUrl": "https://example.com/very/long/path?with=params",
+  "originalUrl": "https://example.com/some/long/path",
   "expiresAt": "2025-02-01T00:00:00.000Z",
   "createdAt": "2025-01-01T00:00:00.000Z"
 }
@@ -105,47 +105,30 @@ Content-Type: application/json
 
 ---
 
-### Redirect (Core Feature)
+### `GET /:code` — redirect
 
-```http
-GET /:code
-```
-
-Returns `301 Redirect` to the original URL. Served from Redis cache whenever possible.
+Returns `301`. Served from Redis whenever the key is warm.
 
 ---
 
-### Get URL Info
+### `GET /api/v1/urls/:code` — URL info
 
-```http
-GET /api/v1/urls/:code
-```
+Returns metadata without redirecting.
 
 ---
 
-### List URLs
-
-```http
-GET /api/v1/urls?page=1&limit=20
-```
+### `GET /api/v1/urls?page=1&limit=20` — list all active URLs
 
 ---
 
-### Delete / Deactivate URL
+### `DELETE /api/v1/urls/:code` — deactivate a URL
 
-```http
-DELETE /api/v1/urls/:code
-```
+Soft delete — sets `isActive: false` and removes the Redis key.
 
 ---
 
-### Analytics for a URL
+### `GET /api/v1/analytics/:code` — click analytics
 
-```http
-GET /api/v1/analytics/:code
-```
-
-**Response:**
 ```json
 {
   "shortCode": "abc1234",
@@ -160,118 +143,76 @@ GET /api/v1/analytics/:code
 
 ---
 
-### Global Stats
+### `GET /api/v1/analytics/stats` — global stats
 
-```http
-GET /api/v1/analytics/stats
-```
+### `GET /api/v1/analytics/top?limit=10` — top URLs by clicks
 
-### Top URLs
+### `GET /health` — dependency health check (MongoDB + Redis)
 
-```http
-GET /api/v1/analytics/top?limit=10
-```
-
-### Health Check
-
-```http
-GET /health
-```
-
-### Prometheus Metrics
-
-```http
-GET /metrics
-```
-
----
-
-## Scaling
-
-```bash
-# Scale to 5 app instances behind NGINX
-docker-compose up --scale app=5
-
-# NGINX uses least_conn — distributes load to instance with fewest active connections
-```
+### `GET /metrics` — Prometheus metrics endpoint
 
 ---
 
 ## Configuration
 
-| Variable | Default | Description |
+Copy `.env.example` to `.env` and edit as needed.
+
+| Variable | Default | Notes |
 |---|---|---|
 | `PORT` | `3000` | App port |
-| `MONGO_URI` | `mongodb://mongo:27017/urlshortener` | MongoDB connection string |
-| `REDIS_HOST` | `redis` | Redis hostname |
-| `REDIS_TTL` | `86400` | Cache TTL in seconds (24h) |
-| `RATE_LIMIT_MAX` | `100` | Max requests per window per IP |
-| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit window in ms |
-| `DEFAULT_TTL_DAYS` | `30` | URL expiry in days |
-| `HASH_LENGTH` | `7` | Short code length |
-| `BASE_URL` | `http://localhost:3000` | Public base URL for short links |
+| `MONGO_URI` | `mongodb://mongo:27017/urlshortener` | |
+| `REDIS_HOST` | `redis` | Use `localhost` outside Docker |
+| `REDIS_TTL` | `86400` | Cache TTL in seconds |
+| `RATE_LIMIT_MAX` | `100` | Requests per window per IP |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit window |
+| `DEFAULT_TTL_DAYS` | `30` | URL expiry |
+| `HASH_LENGTH` | `7` | Length of generated short codes |
+| `BASE_URL` | `http://localhost:3000` | Included in API responses |
 
 ---
 
-## Testing
+## Tests
 
 ```bash
-npm test               # All tests with coverage
-npm run test:unit      # Unit tests only
-npm run test:integration  # Integration tests (mocked services)
+npm test                  # all tests + coverage
+npm run test:unit         # unit tests only
+npm run test:integration  # integration tests (services are mocked)
 ```
 
 ---
 
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Runtime | Node.js 20 LTS |
-| Framework | Express.js |
-| Cache | Redis 7 (allkeys-lru eviction) |
-| Database | MongoDB 7 (with TTL index) |
-| Reverse proxy | NGINX (least_conn load balancing) |
-| Containerization | Docker + Docker Compose |
-| Metrics | Prometheus (`prom-client`) |
-| Logging | Winston |
-| Validation | Joi |
-| Testing | Jest + Supertest |
-
----
-
-## Project Structure
+## Project layout
 
 ```
 url-shortener/
 ├── src/
-│   ├── server.js           # Entry point + graceful shutdown
-│   ├── app.js              # Express app + middleware setup
+│   ├── server.js
+│   ├── app.js
 │   ├── controllers/
-│   │   ├── url.controller.js       # Create, redirect, list, delete
-│   │   └── analytics.controller.js # Click analytics + stats
+│   │   ├── url.controller.js
+│   │   └── analytics.controller.js
 │   ├── middleware/
-│   │   ├── metrics.js      # Prometheus counters + histograms
-│   │   ├── rateLimiter.js  # express-rate-limit config
-│   │   └── errorHandler.js # Global error handler
+│   │   ├── metrics.js
+│   │   ├── rateLimiter.js
+│   │   └── errorHandler.js
 │   ├── models/
-│   │   └── url.model.js    # Mongoose schema + indexes
+│   │   └── url.model.js
 │   ├── routes/
 │   │   ├── url.routes.js
 │   │   ├── analytics.routes.js
 │   │   ├── metrics.routes.js
 │   │   └── health.routes.js
 │   ├── services/
-│   │   ├── database.js     # MongoDB connection
-│   │   └── cache.js        # Redis client + helpers
+│   │   ├── database.js
+│   │   └── cache.js
 │   └── utils/
-│       ├── hashGenerator.js  # nanoid-based unique code generation
-│       ├── validators.js     # Joi schema validation
-│       └── logger.js         # Winston logger
+│       ├── hashGenerator.js
+│       ├── validators.js
+│       └── logger.js
 ├── nginx/
-│   └── nginx.conf          # Load balancer + rate limiting
+│   └── nginx.conf
 ├── scripts/
-│   └── mongo-init.js       # DB initialization + indexes
+│   └── mongo-init.js
 ├── tests/
 │   ├── unit/
 │   └── integration/
@@ -282,6 +223,15 @@ url-shortener/
 
 ---
 
-## License
+## Notes
+
+- Short codes use a custom alphabet that removes visually ambiguous characters (`0`, `O`, `I`, `l`)
+- Click history per URL is capped at 1000 entries using MongoDB's `$slice`
+- MongoDB TTL index handles hard expiry; app-level `isActive` flag handles soft delete
+- NGINX is configured with two rate-limit zones: 100 req/min for API endpoints, 300 req/min for redirects
+- Graceful shutdown handles SIGTERM/SIGINT — closes the HTTP server and both DB connections before exiting
+
+---
 
 MIT
+```
